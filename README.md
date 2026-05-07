@@ -100,6 +100,76 @@ docker run --rm \
 
 Then run hostile with `--fastq1 test_data/SRR36835535_1.fastq.gz --fastq2 test_data/SRR36835535_2.fastq.gz` etc.
 
+### FMT cohort — Crohn's disease (PRJNA1262688)
+
+52 paired-end WGS metagenomics samples from CD recipients (pre/post-FMT) and donors, submitted by the Chinese University of Hong Kong. All public, no credentials required.
+
+```bash
+mkdir -p test_data test_output
+
+# Step 1 — prefetch SRA files
+docker run --rm \
+  -v ~/.ncbi:/root/.ncbi \
+  -v $(pwd)/test_data:/data \
+  -w /data \
+  colinbrislawn/sra-tools-bash:3.2.3 \
+  bash -c "prefetch SRR33557485 SRR33557486"
+
+# Step 2 — convert to paired FASTQ
+docker run --rm \
+  -v ~/.ncbi:/root/.ncbi \
+  -v $(pwd)/test_data:/data \
+  -w /data \
+  colinbrislawn/sra-tools-bash:3.2.3 \
+  bash -c "
+    fasterq-dump --threads 4 --split-3 --mem 4G SRR33557485/SRR33557485.sra &&
+    fasterq-dump --threads 4 --split-3 --mem 4G SRR33557486/SRR33557486.sra &&
+    pigz *.fastq
+  "
+```
+
+| SRR | Sample | Type |
+|---|---|---|
+| SRR33557485 | B014 | pre-FMT recipient |
+| SRR33557486 | B013 | pre-FMT recipient |
+
+Then run hostile with `--fastq1 test_data/SRR33557485_1.fastq.gz --fastq2 test_data/SRR33557485_2.fastq.gz` etc.
+
+### FMT cohort — *C. difficile* infection (PRJNA1263159)
+
+42 paired-end WGS metagenomics samples from CDI recipients (pre/post-FMT) and donors, also from the Chinese University of Hong Kong. All public, no credentials required.
+
+```bash
+mkdir -p test_data test_output
+
+# Step 1 — prefetch SRA files
+docker run --rm \
+  -v ~/.ncbi:/root/.ncbi \
+  -v $(pwd)/test_data:/data \
+  -w /data \
+  colinbrislawn/sra-tools-bash:3.2.3 \
+  bash -c "prefetch SRR33578122 SRR33578123"
+
+# Step 2 — convert to paired FASTQ
+docker run --rm \
+  -v ~/.ncbi:/root/.ncbi \
+  -v $(pwd)/test_data:/data \
+  -w /data \
+  colinbrislawn/sra-tools-bash:3.2.3 \
+  bash -c "
+    fasterq-dump --threads 4 --split-3 --mem 4G SRR33578122/SRR33578122.sra &&
+    fasterq-dump --threads 4 --split-3 --mem 4G SRR33578123/SRR33578123.sra &&
+    pigz *.fastq
+  "
+```
+
+| SRR | Sample | Type |
+|---|---|---|
+| SRR33578122 | FR0019_1 | pre-FMT recipient |
+| SRR33578123 | FR0018_3 | pre-FMT recipient |
+
+Then run hostile with `--fastq1 test_data/SRR33578122_1.fastq.gz --fastq2 test_data/SRR33578122_2.fastq.gz` etc.
+
 ### dbGaP-controlled data (e.g. TEDDY / phs001442)
 
 Controlled-access runs like `SRR7558518` require a dbGaP authorization key:
@@ -130,6 +200,74 @@ docker run --rm \
 | `--airplane` | — | Offline mode — skip index download check |
 | `--threads` | 4 | Match to available CPUs |
 | `--output` | `dehosted/` | Output directory; `-` streams to stdout |
+
+## Processing the FMT cohort samples
+
+Run all four FMT cohort samples through hostile in a loop. Each sample is first subsampled to 1 M read pairs with fastp for consistent counts, using the same thread count for both steps.
+
+```bash
+mkdir -p test_output
+
+declare -A THREADS=(
+  [SRR33557485]=4   # CD cohort
+  [SRR33557486]=8   # CD cohort
+  [SRR33578122]=4   # CDI cohort
+  [SRR33578123]=8   # CDI cohort
+)
+
+for SAMPLE in SRR33557485 SRR33557486 SRR33578122 SRR33578123; do
+  T=${THREADS[$SAMPLE]}
+  echo "==> $SAMPLE ($T threads)"
+
+  # Step 1: subsample to 1 M read pairs
+  docker run --rm \
+    -v $(pwd):/data \
+    -w /data \
+    getwilds/fastp:1.1.0 \
+    fastp \
+      --in1 test_data/${SAMPLE}_1.fastq.gz \
+      --in2 test_data/${SAMPLE}_2.fastq.gz \
+      --out1 test_output/${SAMPLE}_sub_1.fastq.gz \
+      --out2 test_output/${SAMPLE}_sub_2.fastq.gz \
+      --reads_to_process 1000000 \
+      --disable_adapter_trimming \
+      --disable_quality_filtering \
+      --disable_length_filtering \
+      --json test_output/${SAMPLE}_fastp.json \
+      --html /dev/null \
+      --thread $T
+
+  # Step 2: remove host reads
+  docker run --rm \
+    -v /home/ubuntu/disk_dbs:/home/ubuntu/disk_dbs \
+    -v $(pwd):/data \
+    -w /data \
+    colinbrislawn/hostile:2.0.2 \
+    bash -c "
+      export HOSTILE_CACHE_DIR=/home/ubuntu/disk_dbs/hostile
+      hostile clean \
+        --fastq1 test_output/${SAMPLE}_sub_1.fastq.gz \
+        --fastq2 test_output/${SAMPLE}_sub_2.fastq.gz \
+        --aligner bowtie2 \
+        --aligner-args ' --seed 1992 ' \
+        --output test_output/ \
+        --force \
+        --airplane \
+        --threads $T
+    " > test_output/${SAMPLE}.json
+done
+```
+
+### Results
+
+| Sample | Cohort | Reads in | Reads removed | Reads out |
+|---|---|---|---|---|
+| SRR33557485 (B014) | CD / PRJNA1262688 | 2,000,000 | 12 | 1,999,988 |
+| SRR33557486 (B013) | CD / PRJNA1262688 | 2,000,000 | 0 | 2,000,000 |
+| SRR33578122 (FR0019_1) | CDI / PRJNA1263159 | 2,000,000 | 20 | 1,999,980 |
+| SRR33578123 (FR0018_3) | CDI / PRJNA1263159 | 2,000,000 | 1,100 | 1,998,900 |
+
+Three of four samples are overwhelmingly microbial. SRR33578123 is a notable outlier — 1,100 human read pairs removed per million, roughly 100× more than the others.
 
 ## Output
 
